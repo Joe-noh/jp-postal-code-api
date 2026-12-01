@@ -1,0 +1,60 @@
+name: batch
+
+on:
+  # 毎日のビルド (cron.yaml) が終わったら実行
+  workflow_run:
+    workflows: [cron]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: batch
+  cancel-in-progress: false
+
+jobs:
+  batch:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.3
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Batch JSON files by first 2 digits
+        run: php bin/batch.php
+
+      - name: Check batched files
+        run: |
+          # 先頭2桁は 00〜99 の100通り
+          test $(ls docs/api/batched/*.json | wc -l) -eq 100
+          # 件数が元ファイル数と一致すること
+          test $(find docs/api/v1 -maxdepth 1 -name '[0-9]*.json' | wc -l) -eq \
+            $(php -r '$n=0; foreach (glob("docs/api/batched/*.json") as $f) { $n += count(json_decode(file_get_contents($f), true, 512, JSON_THROW_ON_ERROR)); } echo $n;')
+
+      - name: Check diff
+        id: diff
+        run: |
+          git add -N docs/api/batched
+          git diff --name-only --exit-code -- docs/api/batched
+        continue-on-error: true
+
+      - name: Commit and push to GitHub if needed
+        if: steps.diff.outcome == 'failure'
+        run: |
+          set -x
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add docs/api/batched
+          git commit --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "Automatically batched"
+          git pull --rebase origin main
+          git push
